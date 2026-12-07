@@ -1,6 +1,9 @@
 'use strict';
 /* المجد - مدارس المجد الجديد الأهلية - نسخة تجريبية للعرض
    لا توجد قاعدة بيانات: كل البيانات تُحفظ في المتصفح فقط (localStorage) */
+const supabaseClient = window.supabase && window.SUPABASE_URL && window.SUPABASE_PUBLISHABLE_KEY
+  ? window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_PUBLISHABLE_KEY) : null;
+let cloudReady = false, cloudBusy = false, cloudTimer = null;
 const KEY = 'almajd_demo_v4';
 const RN = { admin: 'الإدارة', teacher: 'معلم', parent: 'ولي أمر', supervisor: 'مراقب', screen: 'شاشة الفصل' };
 const ROLES = [
@@ -132,8 +135,10 @@ function load() {
   return makeDefault();
 }
 function save(quiet) {
-  try { localStorage.setItem(KEY, JSON.stringify(state)); return true; }
+  try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch (e) { if (!quiet) alert('تعذر الحفظ: مساحة المتصفح ممتلئة. احذف بعض الصور من قسم الصور.'); return false; }
+  if (cloudReady && supabaseClient) queueCloudSave();
+  return true;
 }
 const sess = () => { try { return JSON.parse(sessionStorage.getItem('s')); } catch (e) { return null; } };
 const me = () => { const s = sess(); return s && state.accounts.find(a => a.id === s.id); };
@@ -465,14 +470,63 @@ function loginView() {
   <label class="field">اسم المستخدم<input id="lu" autocomplete="username" autocapitalize="off" dir="ltr"></label>
   <label class="field">الرمز السري<span class="pw"><input id="lp" type="password" autocomplete="current-password" dir="ltr"><button type="button" class="eye" data-act="eye" aria-label="إظهار الرمز السري">${ico('eye')}</button></span></label>
   <p class="err" id="err" role="alert"></p><button class="gold big" type="submit">دخول</button>
-  <div class="quick"><span>دخول سريع للعرض التجريبي</span><div>${ROLES.map(r => `<button type="button" class="pill" data-act="quick" data-u="${r.u}">${ico(r.i)} ${r.n}</button>`).join('')}</div></div>
+  ${!supabaseClient ? `<div class="quick"><span>دخول سريع للعرض التجريبي</span><div>${ROLES.map(r => `<button type="button" class="pill" data-act="quick" data-u="${r.u}">${ico(r.i)} ${r.n}</button>`).join('')}</div></div>` : '<p class="note">تسجيل الدخول مرتبط بحساب المدرسة في Supabase.</p>'}
   </form></section></main>`;
 }
-function doLogin(u, p) {
+async function doLogin(u, p) {
+  if (supabaseClient) {
+    const email = usernameEmail(u);
+    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password: String(p) });
+    if (error) { const e = $('#err'); if (e) e.textContent = 'تعذر تسجيل الدخول. تحقق من بيانات الحساب.'; return; }
+    const { data: profile, error: profileError } = await supabaseClient.from('user_profiles').select('*').eq('id', data.user.id).single();
+    if (profileError || !profile) { await supabaseClient.auth.signOut(); const e = $('#err'); if (e) e.textContent = 'الحساب غير مربوط بملف المدرسة. راجع الإدارة.'; return; }
+    sessionStorage.setItem('s', JSON.stringify({ id: profile.id }));
+    await loadCloudState();
+    if (!state.accounts.some(x => x.id === profile.id)) state.accounts.push({ id: profile.id, user: profile.username, name: profile.display_name, role: profile.role, phone: '', cls: '', idNo: '' });
+    sessionStorage.removeItem('tab'); render(true); return;
+  }
   const a = state.accounts.find(x => x.user.toLowerCase() === String(u).trim().toLowerCase() && x.pass === p);
   if (!a) { const e = $('#err'); if (e) e.textContent = 'اسم المستخدم أو الرمز السري غير صحيح'; return; }
   sessionStorage.setItem('s', JSON.stringify({ id: a.id }));
   sessionStorage.removeItem('tab');
+  render(true);
+}
+
+function usernameEmail(value) { return `${String(value || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')}@almajd.local`; }
+async function loadCloudState() {
+  if (!supabaseClient) return;
+  const { data, error } = await supabaseClient.from('school_state').select('payload').eq('id', 1).maybeSingle();
+  if (error) { console.error('Supabase load failed', error); alert('تعذر تحميل بيانات المدرسة من Supabase. تحقق من تشغيل ملف supabase-schema.sql.'); return; }
+  if (data && data.payload && data.payload.accounts) {
+    const remote = data.payload, defaults = makeDefault();
+    remote.settings = Object.assign(defaults.settings, remote.settings || {});
+    remote.perms = Object.assign(defaults.perms, remote.perms || {});
+    state = Object.assign(defaults, remote);
+  } else if (!data) {
+    const { error: insertError } = await supabaseClient.from('school_state').insert({ id: 1, payload: state });
+    if (insertError && insertError.code !== '42501') console.error('Supabase bootstrap failed', insertError);
+  }
+  cloudReady = true;
+}
+function queueCloudSave() {
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(async () => {
+    if (!supabaseClient || !cloudReady || cloudBusy) return;
+    cloudBusy = true;
+    const { error } = await supabaseClient.from('school_state').upsert({ id: 1, payload: state, updated_by: (sess() || {}).id });
+    cloudBusy = false;
+    if (error) { console.error('Supabase save failed', error); alert('لم تتم مزامنة التغيير مع Supabase. راجع صلاحية الحساب واتصال الإنترنت.'); }
+  }, 350);
+}
+async function startSupabase() {
+  if (!supabaseClient) return;
+  const { data } = await supabaseClient.auth.getSession();
+  if (!data.session) { cloudReady = false; render(true); return; }
+  const { data: profile } = await supabaseClient.from('user_profiles').select('*').eq('id', data.session.user.id).maybeSingle();
+  if (!profile) { await supabaseClient.auth.signOut(); render(true); return; }
+  sessionStorage.setItem('s', JSON.stringify({ id: profile.id }));
+  await loadCloudState();
+  if (!state.accounts.some(x => x.id === profile.id)) state.accounts.push({ id: profile.id, user: profile.username, name: profile.display_name, role: profile.role, phone: '', cls: '', idNo: '' });
   render(true);
 }
 
@@ -897,7 +951,7 @@ document.addEventListener('click', e => {
   const user = me();
   if (a === 'eye') { const p = $('#lp'); p.type = p.type === 'password' ? 'text' : 'password'; return; }
   if (a === 'quick') { const x = state.accounts.find(y => y.user === b.dataset.u); return x ? doLogin(x.user, x.pass) : undefined; }
-  if (a === 'logout') { sessionStorage.removeItem('s'); return render(true); }
+  if (a === 'logout') { sessionStorage.removeItem('s'); if (supabaseClient) supabaseClient.auth.signOut(); cloudReady = false; return render(true); }
   if (a === 'tab') { sessionStorage.setItem('tab', id); return render(true); }
   if (a === 'sndTest' || a === 'sndDel' || a === 'sndDl' || a === 'voiceTest' || a === 'alertTest') return soundClick(a, id, me());
   if (!user) return;
@@ -1109,4 +1163,5 @@ document.addEventListener('change', e => {
   save(); render();
 });
 render(true);
+startSupabase();
 startSlides();

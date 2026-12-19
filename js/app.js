@@ -40,7 +40,8 @@ const IC = {
   download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
   play: '<path d="M6 4l14 8-14 8z"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/>',
-  upload: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>'
+  upload: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>',
+  bus: '<rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M3 11h18"/><circle cx="7.5" cy="19" r="1.6"/><circle cx="16.5" cy="19" r="1.6"/><path d="M7 5v6M17 5v6"/>'
 };
 const ico = (n, sz) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"${sz ? ` style="width:${sz}px;height:${sz}px"` : ''}>${IC[n]}</svg>`;
 IC.bell = '<path d="M6 17v-6a6 6 0 0 1 12 0v6l2 2H4z"/><path d="M10 21h4"/>';
@@ -63,7 +64,7 @@ const PERMS = [
 const ST = { sent: 'بانتظار الطالب', onway: 'الطالب في الطريق', delivered: 'تم التسليم', rejected: 'مرفوض', unfinished: 'لم يكتمل' };
 const TABS = [['home', 'نظرة عامة', 'dash'], ['reqs', 'الطلبات', 'list'], ['stu', 'الطلاب', 'cap'], ['par', 'أولياء الأمور', 'users'],
   ['tea', 'المعلمون', 'book'], ['scr', 'الشاشات', 'screen'], ['cls', 'الفصول', 'school'], ['acc', 'الحسابات والدخول', 'key'],
-  ['photos', 'الصور المتحركة', 'image'], ['sound', 'الأصوات والنطق', 'bell'], ['comm', 'التواصل والتنبيهات', 'bell'], ['prayer', 'استدعاء الصلاة', 'bell'], ['perm', 'الصلاحيات', 'sliders'], ['close', 'تقفيل اليوم', 'folder']];
+  ['photos', 'الصور المتحركة', 'image'], ['sound', 'الأصوات والنطق', 'bell'], ['comm', 'التواصل والتنبيهات', 'bell'], ['prayer', 'استدعاء الصلاة', 'bell'], ['bus', 'بوابة الباصات', 'bus'], ['perm', 'الصلاحيات', 'sliders'], ['close', 'تقفيل اليوم', 'folder']];
 
 function makeDefault() {
   const A = (id, user, pass, role, name, x = {}) => ({ id, user, pass, role, name, phone: '', cls: '', idNo: '', ...x });
@@ -548,17 +549,32 @@ function signupClassOptions() {
   return `<option value="">اختر الفصل</option>${parentSignupClasses.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}`;
 }
 let parentSignupClasses = [], currentLoginMode = 'parent';
+let signupClassOptions = [];
 function signupChildRow() {
+  const opts = signupClassOptions || [];
+  const optionsHtml = opts.length
+    ? `<option value="">اختر الفصل</option>${opts.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}`
+    : `<option value="">لا توجد فصول متاحة بعد</option>`;
   return `<div class="signup-child" data-kid-row style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0">
     <input data-kid-name placeholder="اسم الطالب" maxlength="120" required>
-    <input data-kid-class placeholder="فصل الطالب (مثال: الأول أ)" maxlength="80" required>
+    <select data-kid-class required>${optionsHtml}</select>
     <input data-kid-id placeholder="هوية الطالب (اختياري)" inputmode="numeric" maxlength="10" dir="ltr">
     <button type="button" class="ghost sm" data-act="removeSignupChild">حذف هذا الابن</button>
   </div>`;
 }
-function openParentSignup() {
+async function openParentSignup() {
   $('#lf').style.display = 'none'; $('#parentSignupPanel').style.display = 'block';
-  $('#psStatus').textContent = 'اكتب الفصل كما تعرفه. ستراجع الإدارة بياناتك قبل تفعيل الحساب.';
+  $('#psStatus').textContent = 'اختر فصل كل طالب من القائمة. ستراجع الإدارة بياناتك قبل تفعيل الحساب.';
+  if (!supabaseClient) return;
+  const { data, error } = await supabaseClient.functions.invoke('parent-registration', { body: { action: 'classes' } });
+  if (error || !data?.classes) return;
+  signupClassOptions = data.classes;
+  document.querySelectorAll('[data-kid-row]').forEach(row => {
+    const sel = row.querySelector('[data-kid-class]'); if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">اختر الفصل</option>${signupClassOptions.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}`;
+    if (signupClassOptions.includes(prev)) sel.value = prev;
+  });
 }
 async function submitParentSignup() {
   const value = id => String($('#'+id)?.value || '').trim();
@@ -1019,7 +1035,7 @@ function adminView(a) {
   const badge = { stu: state.pending.filter(x => x.status === 'pending').length, par: (state.parentSignupRequests || []).filter(x => x.status === 'pending').length, home: state.requests.filter(late).length };
   const cur = TABS.find(t => t[0] === tab) || TABS[0];
   const nav = `<nav class="nav" aria-label="أقسام لوحة الإدارة">${TABS.map(([k, n, i]) => `<button class="${k === cur[0] ? 'on' : ''}" data-act="tab" data-id="${k}">${ico(i)}${n}${badge[k] ? `<em>${badge[k]}</em>` : ''}</button>`).join('')}</nav>`;
-  const V = { home: aHome, reqs: aReqs, stu: aStu, par: aPar, tea: aTea, scr: aScr, cls: aCls, acc: aAcc, photos: aPhotos, sound: aSound, comm: aComms, prayer: aPrayer, perm: aPerm, close: aClose }[cur[0]];
+  const V = { home: aHome, reqs: aReqs, stu: aStu, par: aPar, tea: aTea, scr: aScr, cls: aCls, acc: aAcc, photos: aPhotos, sound: aSound, comm: aComms, prayer: aPrayer, bus: aBus, perm: aPerm, close: aClose }[cur[0]];
   const date = new Date().toLocaleDateString('ar-SA-u-ca-gregory', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   return `<div class="dash"><aside class="side"><div class="side-head"><span class="tile mini">${logoImg}</span><div><b>المجد</b><small>مدارس المجد الجديد الأهلية</small></div></div>${nav}
   <div class="side-foot"><span class="av">${esc(a.name[0])}</span><div><b>${esc(a.name)}</b><small>الإدارة</small></div><button class="ghost sm" data-act="logout" aria-label="خروج" title="خروج">${ico('logout')}</button></div></aside>
@@ -1357,6 +1373,9 @@ function sheetsOf(reqs, label) {
   ];
 }
 const download = (name, sheets) => XL.save(name, sheets);
+function aBus() {
+  return `<div class="card" style="text-align:center;padding:48px 20px">${ico('bus', 48)}<h2 class="sec" style="border:0;margin-top:14px">بوابة الباصات</h2><p class="note" style="font-size:15px">هذه الميزة قريباً إن شاء الله.</p></div>`;
+}
 function aClose() {
   const S = statsOf(state.requests), open = state.requests.filter(isActive), st = state.settings;
   return `<div class="stats" style="margin-top:0">${statCard('إجمالي الطلبات', S.total, '', 'list')}${statCard('تم التسليم', S.done, 'g', 'check')}${statCard('ممتاز (أخضر)', S.ok, 'g', 'check')}

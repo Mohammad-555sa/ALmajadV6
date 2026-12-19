@@ -545,9 +545,6 @@ function reqCard(r, role) {
 const noView = `<div class="empty">ليس لديك صلاحية عرض الطلبات. تواصل مع الإدارة.</div>`;
 
 /* ---------- login ---------- */
-function signupClassOptions() {
-  return `<option value="">اختر الفصل</option>${parentSignupClasses.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}`;
-}
 let parentSignupClasses = [], currentLoginMode = 'parent';
 let signupClassOptions = [];
 function signupChildRow() {
@@ -674,6 +671,30 @@ function doDemoLogin(username) {
   sessionStorage.setItem('s', JSON.stringify({ id: account.id }));
   sessionStorage.removeItem('tab'); render(true);
 }
+async function submitParentDelayNotice(studentId, minutes, user) {
+  const student = state.students.find(x => x.id === studentId);
+  if (!student || student.parent !== user.id) return;
+  if (state.delayNotices.some(n => n.sid === studentId && n.parent === user.id && !n.done)) {
+    alert('يوجد إشعار تأخير مفتوح لهذا الطالب بالفعل'); return;
+  }
+  const notice = { id: uid(), sid: studentId, parent: user.id, min: Math.max(0, Number(minutes) || 0), t: Date.now(), done: false };
+  const row = {
+    id: `delay_notice:${notice.id}`, record_type: 'delay_notice', parent_id: user.id,
+    class_name: student.cls || '', payload: notice, updated_by: user.id
+  };
+  const { error } = await supabaseClient.from('school_data').insert(row);
+  if (error) {
+    console.error('Parent delay notice insert failed', error);
+    alert('تعذر إرسال إشعار التأخير إلى المدرسة: ' + error.message);
+    return;
+  }
+  if (!await loadCloudState('parent')) {
+    alert('تم إرسال الإشعار، لكن تعذر تحديث الشاشة. حدّث الصفحة للتأكد.');
+    return;
+  }
+  render();
+}
+
 async function loadCloudState(currentRole) {
   if (!supabaseClient) return;
   const profileFields = 'id,username,display_name,role,phone,class_name,class_names,teaching_band' + (currentRole === 'admin' ? ',id_no' : '');
@@ -1032,7 +1053,7 @@ const parOpts = sel => state.accounts.filter(a => a.role === 'parent').map(p => 
 const statCard = (n, v, c, i) => `<div class="stat ${c || ''}"><span class="si">${ico(i || 'list')}</span><div><b>${v}</b><span>${n}</span></div></div>`;
 function adminView(a) {
   const tab = sessionStorage.getItem('tab') || 'home';
-  const badge = { stu: state.pending.filter(x => x.status === 'pending').length, par: (state.parentSignupRequests || []).filter(x => x.status === 'pending').length, home: state.requests.filter(late).length };
+  const badge = { stu: state.pending.filter(x => x.status === 'pending').length, par: (state.parentSignupRequests || []).filter(x => x.status === 'pending').length, home: state.requests.filter(late).length, comm: state.delayNotices.filter(n => !n.done).length };
   const cur = TABS.find(t => t[0] === tab) || TABS[0];
   const nav = `<nav class="nav" aria-label="أقسام لوحة الإدارة">${TABS.map(([k, n, i]) => `<button class="${k === cur[0] ? 'on' : ''}" data-act="tab" data-id="${k}">${ico(i)}${n}${badge[k] ? `<em>${badge[k]}</em>` : ''}</button>`).join('')}</nav>`;
   const V = { home: aHome, reqs: aReqs, stu: aStu, par: aPar, tea: aTea, scr: aScr, cls: aCls, acc: aAcc, photos: aPhotos, sound: aSound, comm: aComms, prayer: aPrayer, bus: aBus, perm: aPerm, close: aClose }[cur[0]];
@@ -1049,6 +1070,7 @@ function aHome() {
   <div class="stats">${statCard('طلبات اليوم', state.requests.length, '', 'list')}${statCard('بانتظار الطالب', c('sent'), '', 'clock')}${statCard('في الطريق', c('onway'), 'c', 'go')}
   ${statCard('تم التسليم', c('delivered'), 'g', 'check')}${statCard('مرفوضة', c('rejected'), 'r', 'x')}${statCard('متأخرة الآن', lt, lt ? 'r' : '', 'alert')}
   ${statCard('إضافات بانتظار القبول', state.pending.filter(x => x.status === 'pending').length, 'c', 'userplus')}</div>
+  ${state.delayNotices.some(n => !n.done) ? `<h2 class="sec">رسائل أولياء الأمور — تأخير الاستلام</h2><div class="hist">${state.delayNotices.filter(n => !n.done).sort((x,y) => y.t-x.t).slice(0,8).map(n => `<div><span><b>${esc(stu(n.sid).name)}</b> — ${esc(par(n.parent).name)} — ${n.min ? `سيتأخر ${n.min} دقيقة` : 'تأخير طارئ'} (${time(n.t)})</span><button class="ghost sm" data-act="resolveDelay" data-id="${esc(n.id)}">تم الاطلاع</button></div>`).join('')}</div><button class="ghost" data-act="tab" data-id="comm">عرض سجل التواصل</button>` : ''}
   <h2 class="sec">الطلبات الحالية</h2><div class="btns" style="margin-bottom:12px"><button class="gold" data-act="demo">${ico('play')} إنشاء طلب تجريبي</button></div>
   <div class="list">${act.map(r => reqCard(r, 'admin')).join('') || '<div class="empty">لا توجد طلبات حالية. أنشئ طلباً تجريبياً لتجربة النظام.</div>'}</div>`;
 }
@@ -1528,6 +1550,7 @@ document.addEventListener('click', async e => {
   const admin = user.role === 'admin';
   if (a === 'delayNotice') {
     if (user.role !== 'parent' || !state.settings.delayNoticesEnabled || !can(user.role, 'notifyDelay')) return;
+    if (supabaseClient && !demoMode) return submitParentDelayNotice(id, b.dataset.min, user);
     const s = stu(id); if (s.parent !== user.id) return;
     if (state.delayNotices.some(n => n.sid === id && n.parent === user.id && !n.done)) return alert('يوجد إشعار تأخير مفتوح لهذا الطالب بالفعل');
     state.delayNotices.push({ id: uid(), sid: id, parent: user.id, min: Math.max(0, +b.dataset.min || 0), t: Date.now(), done: false });
